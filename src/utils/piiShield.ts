@@ -34,20 +34,20 @@ const PATTERN_SPECS: PatternSpec[] = [
     regex: /\b(?:\d{4}[- ]?){3}\d{4}\b/g,
   },
   {
-    category: 'PHONE',
-    prefix: 'PHONE',
-    regex: /(?<!\w)(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{3,4}(?!\w)/g,
-  },
-  {
     category: 'CURRENCY',
     prefix: 'AMOUNT',
-    regex: /(?:[$€£₹]\s?\d{1,3}(?:,\d{2,3})*(?:\.\d{1,2})?(?:\s?[kKmMbB]\b)?)/g,
+    regex: /[$€£₹]\s?\d+(?:,\d{2,3})*(?:\.\d+)?(?:\s?[kKmMbB]\b)?/g,
+  },
+  {
+    category: 'PHONE',
+    prefix: 'PHONE',
+    regex: /(?<!\w)(?:\+?\d{10,15}|(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{2,4}\)|\d{2,4})[\s.-]\d{3,4}[\s.-]\d{3,4})(?!\w)/g,
   },
 ];
 
 /**
  * Deterministically detects and replaces sensitive values with stable reversible tokens
- * so private entities never leave the browser when escalating a prompt to Cloud Gemini.
+ * before a cloud request. Pattern detection is best-effort, not an anonymity guarantee.
  */
 export function scrubSensitiveData(
   input: string,
@@ -71,7 +71,8 @@ export function scrubSensitiveData(
     const existing = valueToToken.get(original);
     if (existing) return existing;
 
-    const nextCount = (categoryCounters.get(prefix) ?? 0) + 1;
+    let nextCount = (categoryCounters.get(prefix) ?? 0) + 1;
+    while (input.includes(`[${prefix}_${nextCount}]`)) nextCount++;
     categoryCounters.set(prefix, nextCount);
     const token = `[${prefix}_${nextCount}]`;
     valueToToken.set(original, token);
@@ -101,8 +102,10 @@ export function scrubSensitiveData(
     const alternation = [...categoryByValue.keys()]
       .map((val) => val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
       .join('|');
-    const combinedRegex = new RegExp(alternation, 'g');
-    working = working.replace(combinedRegex, (matched) => {
+    // Do not let semantic entities match inside placeholders already introduced above.
+    const combinedRegex = new RegExp(`(\\[(?:SECRET|EMAIL|ID|CARD|AMOUNT|PHONE|ENTITY)_\\d+\\])|${alternation}`, 'g');
+    working = working.replace(combinedRegex, (matched, placeholder: string | undefined) => {
+      if (placeholder) return matched;
       const category = categoryByValue.get(matched) ?? 'PERSON_OR_ORG';
       const prefix = category === 'PERSON_OR_ORG' ? 'ENTITY' : category;
       return registerReplacement(matched, category, prefix, 'on-device-ai');
@@ -117,9 +120,10 @@ export function scrubSensitiveData(
  */
 export function rehydrateSensitiveData(text: string, matches: RedactionMatch[]): string {
   if (!text || matches.length === 0) return text;
-  let restored = text;
-  for (const match of matches) {
-    restored = restored.split(match.token).join(match.original);
-  }
-  return restored;
+  const originals = new Map(matches.map((match) => [match.token, match.original]));
+  const tokens = [...originals.keys()]
+    .map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .join('|');
+  // One pass prevents a restored original from being interpreted as another token.
+  return text.replace(new RegExp(tokens, 'g'), (token) => originals.get(token)!);
 }

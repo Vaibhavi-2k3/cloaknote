@@ -66,7 +66,7 @@ export function HybridInspector({
     isRunningAI,
     activeRunStep,
     aiError,
-    latestOutput,
+    latestOutput: storedOutput,
     telemetry,
     clearTelemetry,
   } = useAppStore();
@@ -74,6 +74,8 @@ export function HybridInspector({
   const [activeTab, setActiveTab] = useState<'studio' | 'telemetry'>('studio');
   const [question, setQuestion] = useState('');
   const [showPayload, setShowPayload] = useState(false);
+  const latestOutput = storedOutput && (storedOutput.noteId === note?.id || storedOutput.noteId === 'workspace-all')
+    ? storedOutput : null;
 
   const piiCount = useMemo(
     () => (note ? scrubSensitiveData(note.content).matches.length : 0),
@@ -208,8 +210,9 @@ export function HybridInspector({
               <button
                 type="button"
                 className={`${styles.actionBtn} ${styles.heroBtn}`}
-                disabled={!note || isRunningAI}
+                disabled={!note || isRunningAI || routingMode === 'ONLY_ON_DEVICE'}
                 onClick={() => void onRunAction('shield-escalate')}
+                title="Requires a mode that permits cloud inference"
               >
                 <Shield size={14} />
                 Shield Locally → Escalate to Cloud
@@ -217,7 +220,7 @@ export function HybridInspector({
               <button
                 type="button"
                 className={`${styles.actionBtn} ${styles.crossNoteBtn}`}
-                disabled={notesCount === 0 || isRunningAI}
+                disabled={notesCount === 0 || isRunningAI || routingMode === 'ONLY_ON_DEVICE'}
                 onClick={() => void onRunAction('cross-note-synthesis')}
               >
                 <Layers size={13} />
@@ -288,7 +291,7 @@ export function HybridInspector({
                     onClick={() => setShowPayload(!showPayload)}
                   >
                     <span>
-                      Inspect Cloud Payload ({latestOutput.matches.length} masked)
+                      Inspect Cloud Prompt ({latestOutput.matches.length} masked)
                     </span>
                     {showPayload ? (
                       <ChevronUp size={13} />

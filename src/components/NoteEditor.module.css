@@ -251,7 +251,20 @@
   .splitBody {
     grid-template-columns: 1fr;
   }
-  .previewColumn {
+  .splitBody .previewColumn {
     display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .titleRow {
+    flex-wrap: wrap;
+  }
+  .titleInput {
+    flex-basis: 100%;
+  }
+  .headerControls,
+  .stats {
+    flex-wrap: wrap;
   }
 }

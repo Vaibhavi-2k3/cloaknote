@@ -5,83 +5,16 @@ import {
   type InlineDataPart,
 } from 'firebase/ai';
 import type {
-  DeviceCapabilityState,
   ExecutedSource,
   HybridActionKind,
-  NoteRecord,
   RedactionMatch,
   RoutingPreference,
 } from '../types/cloaknote';
 import { rehydrateSensitiveData, scrubSensitiveData } from '../utils/piiShield';
 import { getFirebaseBundle } from './firebaseApp';
-
-interface BrowserLanguageModelGlobal {
-  availability?: () => Promise<string>;
-}
-
-/**
- * Probes Chrome's built-in Prompt API (`LanguageModel`) used by Firebase AI Logic
- * for on-device Gemini Nano execution.
- */
-export async function detectHybridCapabilities(): Promise<DeviceCapabilityState> {
-  const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-  const isChrome = /Chrome\/(\d+)/.test(ua) && !/Edg\//.test(ua);
-  const chromeMajor = isChrome ? Number(ua.match(/Chrome\/(\d+)/)?.[1] ?? 0) : 0;
-
-  const lm = (globalThis as unknown as { LanguageModel?: BrowserLanguageModelGlobal })
-    .LanguageModel;
-
-  if (!lm || typeof lm.availability !== 'function') {
-    return {
-      chromePromptApiSupported: false,
-      onDeviceStatus: 'no',
-      browserSummary: isChrome
-        ? `Chrome ${chromeMajor} detected without Prompt API enabled — Cloud Gemini fallback active.`
-        : 'Non-Chrome or mobile browser detected — Cloud Gemini fallback active.',
-      online,
-    };
-  }
-
-  try {
-    const rawStatus = await lm.availability();
-    const normalized = rawStatus.toLowerCase();
-
-    if (normalized === 'readily' || normalized === 'available') {
-      return {
-        chromePromptApiSupported: true,
-        onDeviceStatus: 'readily',
-        browserSummary: `Chrome ${chromeMajor || ''} Gemini Nano ready for zero-cost offline inference.`,
-        online,
-      };
-    }
-
-    if (normalized === 'after-download' || normalized === 'downloadable' || normalized === 'downloading') {
-      return {
-        chromePromptApiSupported: true,
-        onDeviceStatus: 'after-download',
-        browserSummary:
-          'Chrome Prompt API detected; Gemini Nano model downloads on first on-device trigger.',
-        online,
-      };
-    }
-
-    return {
-      chromePromptApiSupported: true,
-      onDeviceStatus: 'no',
-      browserSummary:
-        'Prompt API present, but Gemini Nano is unavailable on this hardware — Cloud fallback active.',
-      online,
-    };
-  } catch {
-    return {
-      chromePromptApiSupported: false,
-      onDeviceStatus: 'unknown',
-      browserSummary: 'Unable to probe on-device capability; using hybrid fallback.',
-      online,
-    };
-  }
-}
+import { detectHybridCapabilities } from './deviceCapabilities';
+export { detectHybridCapabilities } from './deviceCapabilities';
+export { buildCrossNoteCorpus } from '../utils/noteCorpus';
 
 export function mapRoutingPreferenceToInferenceMode(
   preference: RoutingPreference,
@@ -189,18 +122,7 @@ function buildActionPrompt(
   }
 }
 
-export function buildCrossNoteCorpus(notes: NoteRecord[]): string {
-  return notes
-    .map(
-      (n, idx) =>
-        `### Note ${idx + 1}: ${n.title || 'Untitled'} [${n.vault.toUpperCase()}]\n${n.content.trim()}`,
-    )
-    .join('\n\n---\n\n');
-}
-
-/**
- * Executes a single or two-stage hybrid inference request via Firebase AI Logic (`firebase/ai`).
- */
+/** Enforces routing before passing any user data to the Firebase SDK. */
 export async function executeHybridAI(req: HybridRunRequest): Promise<HybridRunResult> {
   const bundle = getFirebaseBundle();
   if (!bundle) {
@@ -209,180 +131,114 @@ export async function executeHybridAI(req: HybridRunRequest): Promise<HybridRunR
     );
   }
 
-  // Two-stage hero pipeline: On-Device PII Guard -> Cloud Gemini Reasoning -> Local Re-hydration
-  if (req.action === 'shield-escalate' || req.action === 'cross-note-synthesis') {
-    return runShieldAndEscalatePipeline(req);
+  const cloudAction = req.action === 'shield-escalate' ||
+    req.action === 'cross-note-synthesis' || req.action === 'multimodal-extract';
+  if (req.routingMode === 'ONLY_ON_DEVICE' && cloudAction) {
+    throw new Error('This action requires cloud inference. ONLY_ON_DEVICE does not allow cloud requests.');
+  }
+  if (req.routingMode === 'ONLY_ON_DEVICE' && req.simulateNoNano) {
+    throw new Error('Gemini Nano is simulated unavailable. ONLY_ON_DEVICE does not allow cloud fallback.');
   }
 
-  // Auto-escalate very long notes when PREFER_ON_DEVICE is chosen and shield is enabled
-  const exceedsLocalBudget =
-    req.noteContent.length > req.onDeviceCharLimit &&
-    req.routingMode === 'PREFER_ON_DEVICE';
-
-  if (exceedsLocalBudget && req.shieldBeforeCloud) {
-    return runShieldAndEscalatePipeline(req);
-  }
-
-  const effectiveMode =
-    req.action === 'multimodal-extract'
-      ? mapRoutingPreferenceToInferenceMode('ONLY_IN_CLOUD', false)
-      : mapRoutingPreferenceToInferenceMode(req.routingMode, req.simulateNoNano);
-
-  const shouldScrub =
-    req.shieldBeforeCloud &&
-    (effectiveMode === InferenceMode.ONLY_IN_CLOUD ||
-      effectiveMode === InferenceMode.PREFER_IN_CLOUD);
-
-  const scrub = shouldScrub
-    ? scrubSensitiveData(req.noteContent)
-    : { scrubbedText: req.noteContent, matches: [] };
-
-  const { title, prompt } = buildActionPrompt(
+  const { title, prompt: originalPrompt } = buildActionPrompt(
     req.action,
     req.noteTitle,
-    scrub.scrubbedText,
+    req.noteContent,
     req.userQuestion,
   );
-
-  req.onProgress?.(
-    effectiveMode === InferenceMode.ONLY_IN_CLOUD
-      ? `Routing to Cloud Gemini (${req.cloudModelName})…`
-      : 'Evaluating on-device Gemini Nano availability…',
-  );
-
   const startedAt = performance.now();
-  const model = getGenerativeModel(bundle.ai, {
-    mode: effectiveMode,
-    inCloudParams: { model: req.cloudModelName },
-  });
+  const pipelineSteps: HybridRunResult['pipelineSteps'] = [];
 
-  const payload = req.imagePart ? [prompt, req.imagePart] : prompt;
-  const result = await model.generateContent(payload);
-  const latencyMs = Math.round(performance.now() - startedAt);
-  const source = mapInferenceSource(result.response.inferenceSource);
-  const rawText = result.response.text();
-  const finalContent =
-    scrub.matches.length > 0 ? rehydrateSensitiveData(rawText, scrub.matches) : rawText;
-
-  return {
-    title,
-    content: finalContent,
-    inferenceSource: source,
-    modelName: source === 'ON_DEVICE' ? 'Gemini Nano (Browser)' : req.cloudModelName,
-    latencyMs,
-    matches: scrub.matches,
-    scrubbedPrompt: shouldScrub ? scrub.scrubbedText : undefined,
-    pipelineSteps: [
-      {
-        step: title,
-        source,
-        latencyMs,
-        detail:
-          source === 'ON_DEVICE'
-            ? 'Executed locally via Chrome Prompt API (zero cloud egress).'
-            : `Executed via Cloud Gemini (${req.cloudModelName}).`,
-      },
-    ],
+  const runLocal = async (): Promise<HybridRunResult> => {
+    req.onProgress?.('Running on-device Gemini Nano…');
+    const text = await generateLocally(originalPrompt, req.simulateNoNano);
+    const latencyMs = Math.round(performance.now() - startedAt);
+    return {
+      title, content: text, inferenceSource: 'ON_DEVICE',
+      modelName: 'Gemini Nano (Browser)', latencyMs, matches: [],
+      pipelineSteps: [{ step: title, source: 'ON_DEVICE', latencyMs,
+        detail: 'Executed locally via Chrome Prompt API.' }],
+    };
   };
+
+  const runCloud = async (): Promise<HybridRunResult> => {
+    const shield = req.shieldBeforeCloud || req.action === 'shield-escalate' ||
+      req.action === 'cross-note-synthesis';
+    let extraEntities: Array<{ original: string; category?: RedactionMatch['category'] }> = [];
+    const guardStart = performance.now();
+    if (shield && cloudAction && req.action !== 'multimodal-extract' && !req.simulateNoNano) {
+      req.onProgress?.('Detecting sensitive entities on-device…');
+      try {
+        const audit = buildActionPrompt('pii-audit', '',
+          `${req.noteTitle}\n${req.noteContent}\n${req.userQuestion ?? ''}`);
+        const raw = await generateLocally(audit.prompt, false);
+        const parsed: unknown = JSON.parse(raw.match(/\[[\s\S]*\]/)?.[0] ?? '[]');
+        if (Array.isArray(parsed)) {
+          extraEntities = parsed.filter((entry): entry is { original: string } =>
+            entry !== null && typeof entry === 'object' && typeof entry.original === 'string')
+            .map((entry) => ({ original: entry.original, category: 'PERSON_OR_ORG' }));
+        }
+      } catch {
+        // The deterministic scanner still runs when Nano or valid NER output is unavailable.
+      }
+    }
+    const scrub = shield ? scrubSensitiveData(originalPrompt, extraEntities)
+      : { scrubbedText: originalPrompt, matches: [] };
+    const prompt = shield
+      ? `Preserve all bracketed privacy placeholders verbatim; never guess their values.\n\n${scrub.scrubbedText}`
+      : originalPrompt;
+    if (shield) pipelineSteps.push({
+      step: 'Local PII Shield', source: 'ON_DEVICE',
+      latencyMs: Math.round(performance.now() - guardStart),
+      detail: `${scrub.matches.length} sensitive values masked across the complete prompt.`,
+    });
+    req.onProgress?.(`Routing to Cloud Gemini (${req.cloudModelName})…`);
+    const cloudStart = performance.now();
+    // Never let the SDK choose a cloud fallback using an unsanitized local prompt.
+    const model = getGenerativeModel(bundle.ai, {
+      mode: InferenceMode.ONLY_IN_CLOUD,
+      inCloudParams: { model: req.cloudModelName },
+    });
+    const result = await model.generateContent(req.imagePart ? [prompt, req.imagePart] : prompt);
+    const source = mapInferenceSource(result.response.inferenceSource);
+    pipelineSteps.push({ step: title, source,
+      latencyMs: Math.round(performance.now() - cloudStart),
+      detail: `Executed via ${req.cloudModelName}; masked values restored locally.` });
+    return {
+      title, content: rehydrateSensitiveData(result.response.text(), scrub.matches),
+      inferenceSource: source, modelName: req.cloudModelName,
+      latencyMs: Math.round(performance.now() - startedAt), matches: scrub.matches,
+      scrubbedPrompt: prompt, pipelineSteps,
+    };
+  };
+
+  if (req.routingMode === 'ONLY_ON_DEVICE') return runLocal();
+  if (cloudAction || req.routingMode === 'ONLY_IN_CLOUD') return runCloud();
+  if (req.routingMode === 'PREFER_IN_CLOUD') {
+    try { return await runCloud(); } catch { return runLocal(); }
+  }
+  if (!req.simulateNoNano && originalPrompt.length <= req.onDeviceCharLimit) {
+    try { return await runLocal(); } catch {
+      // Explicit cloud fallback below sanitizes the request first.
+    }
+  }
+  return runCloud();
 }
 
-async function runShieldAndEscalatePipeline(
-  req: HybridRunRequest,
-): Promise<HybridRunResult> {
+async function generateLocally(prompt: string, simulatedUnavailable: boolean): Promise<string> {
+  // In non-browser SDK builds ONLY_ON_DEVICE may be ignored. Fail before constructing a model.
+  const capability = await detectHybridCapabilities();
+  if (simulatedUnavailable || typeof window === 'undefined' ||
+      !capability.chromePromptApiSupported || capability.onDeviceStatus === 'no' ||
+      capability.onDeviceStatus === 'unknown') {
+    throw new Error('On-device Gemini Nano is unavailable. No cloud request was made.');
+  }
   const bundle = getFirebaseBundle();
-  if (!bundle) {
-    throw new Error('Firebase project is not configured yet.');
+  if (!bundle) throw new Error('Firebase is not configured yet.');
+  const model = getGenerativeModel(bundle.ai, { mode: InferenceMode.ONLY_ON_DEVICE });
+  const result = await model.generateContent(prompt);
+  if (result.response.inferenceSource !== InferenceSource.ON_DEVICE) {
+    throw new Error('The on-device model did not report on-device execution.');
   }
-
-  const pipelineSteps: HybridRunResult['pipelineSteps'] = [];
-  let extraEntities: Array<{ original: string; category?: RedactionMatch['category'] }> =
-    [];
-
-  // Stage 1: Attempt local Gemini Nano NER scan when not simulating unavailable
-  req.onProgress?.('Stage 1/2 — Scrubbing sensitive data on-device…');
-  const stage1Start = performance.now();
-
-  if (!req.simulateNoNano) {
-    try {
-      const localGuard = getGenerativeModel(bundle.ai, {
-        mode: InferenceMode.ONLY_ON_DEVICE,
-      });
-      const nerPrompt = buildActionPrompt('pii-audit', req.noteTitle, req.noteContent);
-      const nerResult = await localGuard.generateContent(nerPrompt.prompt);
-      const rawJson = nerResult.response.text().trim();
-      const jsonMatch = rawJson.match(/\[[\s\S]*\]/);
-      if (jsonMatch) {
-        const parsed = JSON.parse(jsonMatch[0]) as Array<{
-          original?: string;
-          category?: RedactionMatch['category'];
-        }>;
-        extraEntities = parsed
-          .filter((entry) => typeof entry.original === 'string')
-          .map((entry) => ({
-            original: entry.original as string,
-            category: entry.category ?? 'PERSON_OR_ORG',
-          }));
-      }
-      pipelineSteps.push({
-        step: 'Stage 1: On-Device PII Guard',
-        source: 'ON_DEVICE',
-        latencyMs: Math.round(performance.now() - stage1Start),
-        detail: `Local Gemini Nano + pattern scanner identified ${extraEntities.length} semantic entities.`,
-      });
-    } catch {
-      pipelineSteps.push({
-        step: 'Stage 1: Deterministic Local Shield',
-        source: 'ON_DEVICE',
-        latencyMs: Math.round(performance.now() - stage1Start),
-        detail: 'Local regex scrubber masked secrets, emails, phones, and amounts offline.',
-      });
-    }
-  } else {
-    pipelineSteps.push({
-      step: 'Stage 1: Deterministic Local Shield',
-      source: 'ON_DEVICE',
-      latencyMs: Math.round(performance.now() - stage1Start),
-      detail: 'Local pattern scrubber masked sensitive fields before cloud handoff.',
-    });
-  }
-
-  const scrub = scrubSensitiveData(req.noteContent, extraEntities);
-
-  // Stage 2: Send scrubbed note to Cloud Gemini
-  req.onProgress?.(`Stage 2/2 — Escalating scrubbed prompt to ${req.cloudModelName}…`);
-  const stage2Start = performance.now();
-  const cloudModel = getGenerativeModel(bundle.ai, {
-    mode: InferenceMode.PREFER_IN_CLOUD,
-    inCloudParams: { model: req.cloudModelName },
-  });
-
-  const { title, prompt } = buildActionPrompt(
-    req.action === 'cross-note-synthesis' ? 'cross-note-synthesis' : 'shield-escalate',
-    req.noteTitle,
-    scrub.scrubbedText,
-  );
-  const cloudResult = await cloudModel.generateContent(prompt);
-  const stage2Latency = Math.round(performance.now() - stage2Start);
-  const stage2Source = mapInferenceSource(cloudResult.response.inferenceSource);
-
-  pipelineSteps.push({
-    step: 'Stage 2: Cloud Synthesis & Re-hydration',
-    source: stage2Source,
-    latencyMs: stage2Latency,
-    detail: `Cloud model (${req.cloudModelName}) reasoned over ${scrub.matches.length} masked tokens; originals restored locally.`,
-  });
-
-  const restoredText = rehydrateSensitiveData(cloudResult.response.text(), scrub.matches);
-  const totalLatency = pipelineSteps.reduce((sum, s) => sum + s.latencyMs, 0);
-
-  return {
-    title,
-    content: restoredText,
-    inferenceSource: stage2Source,
-    modelName: `Hybrid Shield → ${req.cloudModelName}`,
-    latencyMs: totalLatency,
-    matches: scrub.matches,
-    scrubbedPrompt: scrub.scrubbedText,
-    pipelineSteps,
-  };
+  return result.response.text();
 }

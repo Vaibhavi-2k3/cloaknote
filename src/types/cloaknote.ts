@@ -27,6 +27,7 @@ export interface NoteRecord {
   updatedAt: number;
   lastSummary?: string;
   syncedAt?: number;
+  cloudRemovalPending?: boolean;
 }
 
 export interface RedactionMatch {
