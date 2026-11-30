@@ -20,7 +20,6 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
     setEditorView,
     setSelectedNoteId,
     authUser,
-    remoteConfig,
     isRunningAI,
   } = useAppStore();
 
@@ -40,7 +39,7 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
     return (
       <section className={styles.editorPane}>
         <div className={styles.emptyPane}>
-          Select a note from the sidebar or create a new private draft.
+          Select a note or create a new private note on the left.
         </div>
       </section>
     );
@@ -49,8 +48,6 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
   const wordCount = note.content.trim()
     ? note.content.trim().split(/\s+/).length
     : 0;
-  const charCount = note.content.length;
-  const overLocalLimit = charCount > remoteConfig.onDeviceCharLimit;
 
   const handleDelete = async () => {
     const remaining = allNotes.filter((n) => n.id !== note.id);
@@ -74,9 +71,7 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
 
   const handleImageFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      onImageExtract(file);
-    }
+    if (file) onImageExtract(file);
     e.target.value = '';
   };
 
@@ -104,23 +99,23 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
               onClick={handleToggleVault}
               title={
                 note.vault === 'local'
-                  ? 'Stored strictly in browser IndexedDB (never uploaded to Firestore). Click to switch to Synced.'
-                  : 'Synced to Cloud Firestore when signed in. Click to make Local-Only.'
+                  ? 'Saved locally in browser IndexedDB. Click to switch to Cloud Sync.'
+                  : 'Syncs to Firestore when signed in. Click to make Local-Only.'
               }
             >
               {note.vault === 'local' ? (
                 <>
-                  <Lock size={12} /> Local Vault
+                  <Lock size={12} /> Local
                 </>
               ) : (
                 <>
-                  <Cloud size={12} /> Firestore Sync
+                  <Cloud size={12} /> Synced
                 </>
               )}
             </button>
 
             <div className={styles.viewSegmented} role="group" aria-label="Editor view">
-              {(['split', 'write', 'preview'] as const).map((mode) => (
+              {(['write', 'preview', 'split'] as const).map((mode) => (
                 <button
                   key={mode}
                   type="button"
@@ -129,7 +124,7 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
                   }`}
                   onClick={() => setEditorView(mode)}
                 >
-                  {mode[0].toUpperCase() + mode.slice(1)}
+                  {mode === 'write' ? 'Edit' : mode === 'preview' ? 'Read' : 'Split'}
                 </button>
               ))}
             </div>
@@ -156,28 +151,20 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
               <>
                 <ShieldAlert size={13} />
                 <span>
-                  {piiAnalysis.matches.length} sensitive token
-                  {piiAnalysis.matches.length === 1 ? '' : 's'} detected locally (
-                  {piiAnalysis.matches
-                    .slice(0, 3)
-                    .map((m) => m.token)
-                    .join(', ')}
-                  {piiAnalysis.matches.length > 3 ? '…' : ''})
+                  {piiAnalysis.matches.length} sensitive item
+                  {piiAnalysis.matches.length === 1 ? '' : 's'} detected locally
                 </span>
               </>
             ) : (
               <>
                 <ShieldCheck size={13} />
-                <span>No raw secrets or PII patterns detected</span>
+                <span>No secrets detected</span>
               </>
             )}
           </div>
 
           <div className={styles.stats}>
-            <span>
-              {wordCount} words · {charCount.toLocaleString()} chars
-              {overLocalLimit ? ' (above local budget → cloud auto-escalate)' : ''}
-            </span>
+            <span>{wordCount} words</span>
             <input
               ref={fileInputRef}
               type="file"
@@ -190,10 +177,10 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
               className={styles.uploadBtn}
               disabled={isRunningAI}
               onClick={() => fileInputRef.current?.click()}
-              title="Upload a whiteboard, receipt, or handwritten image for Cloud Gemini multimodal extraction"
+              title="Upload an image to extract text notes using Cloud Gemini"
             >
               <ImagePlus size={13} />
-              Image → Note
+              Scan Image
             </button>
           </div>
         </div>
@@ -206,11 +193,13 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
       >
         {(editorView === 'split' || editorView === 'write') && (
           <div className={styles.writeColumn}>
-            <div className={styles.columnLabel}>Markdown Source</div>
+            {editorView === 'split' && (
+              <div className={styles.columnLabel}>Markdown</div>
+            )}
             <textarea
               className={styles.markdownInput}
               value={note.content}
-              placeholder="Write private notes, meeting drafts, or incident logs in Markdown…"
+              placeholder="Write your note here…"
               onChange={(e) =>
                 updateVaultNote(note.id, { content: e.target.value })
               }
@@ -221,7 +210,9 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
 
         {(editorView === 'split' || editorView === 'preview') && (
           <div className={styles.previewColumn}>
-            <div className={styles.columnLabel}>Editorial Preview</div>
+            {editorView === 'split' && (
+              <div className={styles.columnLabel}>Preview</div>
+            )}
             <div
               className={`${styles.previewScroll} markdown-prose`}
               dangerouslySetInnerHTML={{ __html: renderedHtml }}

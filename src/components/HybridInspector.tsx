@@ -46,12 +46,11 @@ function renderHighlightedPayload(text: string) {
 const MODE_OPTIONS: Array<{
   id: RoutingPreference;
   label: string;
-  hint: string;
 }> = [
-  { id: 'PREFER_ON_DEVICE', label: 'PREFER_ON_DEVICE', hint: 'Nano → Cloud fallback' },
-  { id: 'ONLY_ON_DEVICE', label: 'ONLY_ON_DEVICE', hint: 'Strict offline Nano' },
-  { id: 'PREFER_IN_CLOUD', label: 'PREFER_IN_CLOUD', hint: 'Cloud → Nano offline' },
-  { id: 'ONLY_IN_CLOUD', label: 'ONLY_IN_CLOUD', hint: 'Strict Cloud Gemini' },
+  { id: 'PREFER_ON_DEVICE', label: 'Auto: On-device first (PREFER_ON_DEVICE)' },
+  { id: 'ONLY_ON_DEVICE', label: 'Strict Local only (ONLY_ON_DEVICE)' },
+  { id: 'PREFER_IN_CLOUD', label: 'Cloud first (PREFER_IN_CLOUD)' },
+  { id: 'ONLY_IN_CLOUD', label: 'Cloud only (ONLY_IN_CLOUD)' },
 ];
 
 export function HybridInspector({
@@ -115,7 +114,7 @@ export function HybridInspector({
   const handleAppendToNote = () => {
     if (!note || !latestOutput) return;
     const separator = note.content.trim() ? '\n\n---\n\n' : '';
-    const block = `### ${latestOutput.title} (${latestOutput.source})\n${latestOutput.content}`;
+    const block = `### ${latestOutput.title}\n${latestOutput.content}`;
     updateVaultNote(note.id, {
       content: `${note.content}${separator}${block}`,
       lastSummary: latestOutput.content.slice(0, 280),
@@ -134,7 +133,7 @@ export function HybridInspector({
           }`}
           onClick={() => setActiveTab('studio')}
         >
-          Hybrid Studio
+          AI Assistant
         </button>
         <button
           type="button"
@@ -145,40 +144,37 @@ export function HybridInspector({
           }`}
           onClick={() => setActiveTab('telemetry')}
         >
-          Telemetry ({telemetry.length})
+          History ({telemetry.length})
         </button>
       </div>
 
       {activeTab === 'studio' ? (
         <div className={styles.scrollArea}>
           <div className={styles.section}>
-            <div className={styles.sectionLabel}>
-              <span>Firebase AI InferenceMode</span>
-            </div>
-            <div className={styles.modeGrid}>
+            <label htmlFor="inference-mode-select" className={styles.sectionLabel}>
+              <span>AI Routing Mode</span>
+            </label>
+            <select
+              id="inference-mode-select"
+              className={styles.modeSelect}
+              value={routingMode}
+              onChange={(e) => setRoutingMode(e.target.value as RoutingPreference)}
+            >
               {MODE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  className={`${styles.modeOption} ${
-                    routingMode === opt.id ? styles.modeOptionActive : ''
-                  }`}
-                  onClick={() => setRoutingMode(opt.id)}
-                >
-                  <span className={styles.modeCode}>{opt.label}</span>
-                  <span className={styles.modeHint}>{opt.hint}</span>
-                </button>
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
               ))}
-            </div>
+            </select>
           </div>
 
           <label className={styles.shieldRow}>
             <div className={styles.shieldRowText}>
-              <span>Local PII Shield before Cloud</span>
+              <span>Hide secrets before Cloud</span>
               <span className={styles.shieldRowSub}>
                 {piiCount > 0
-                  ? `${piiCount} sensitive tokens ready to mask`
-                  : 'Masks emails, keys, phones & amounts locally'}
+                  ? `${piiCount} secrets ready to mask locally`
+                  : 'Masks emails, keys, phones & money'}
               </span>
             </div>
             <input
@@ -190,9 +186,6 @@ export function HybridInspector({
           </label>
 
           <div className={styles.section}>
-            <div className={styles.sectionLabel}>
-              <span>Run Hybrid Inference</span>
-            </div>
             <div className={styles.actionGrid}>
               <button
                 type="button"
@@ -226,10 +219,9 @@ export function HybridInspector({
                 className={`${styles.actionBtn} ${styles.crossNoteBtn}`}
                 disabled={notesCount === 0 || isRunningAI}
                 onClick={() => void onRunAction('cross-note-synthesis')}
-                title="Scrub sensitive data across all workspace notes locally, then synthesize in Cloud Gemini"
               >
                 <Layers size={13} />
-                Synthesize All {notesCount} Notes (Shielded)
+                Synthesize All {notesCount} Notes
               </button>
             </div>
 
@@ -237,7 +229,7 @@ export function HybridInspector({
               <input
                 type="text"
                 className={styles.askInput}
-                placeholder="Ask a question about this note…"
+                placeholder="Ask anything about this note…"
                 value={question}
                 disabled={!note || isRunningAI}
                 onChange={(e) => setQuestion(e.target.value)}
@@ -274,7 +266,7 @@ export function HybridInspector({
                         : styles.sourceInCloud
                     }`}
                   >
-                    {latestOutput.source}
+                    {latestOutput.source === 'ON_DEVICE' ? 'ON_DEVICE' : 'IN_CLOUD'}
                   </span>
                 </div>
                 <div className={styles.resultMeta}>
@@ -282,19 +274,6 @@ export function HybridInspector({
                   <span>{latestOutput.latencyMs} ms</span>
                 </div>
               </div>
-
-              {latestOutput.pipelineSteps && latestOutput.pipelineSteps.length > 0 && (
-                <div className={styles.pipelineTrace}>
-                  {latestOutput.pipelineSteps.map((step, i) => (
-                    <div key={`${step.step}-${i}`} className={styles.pipelineRow}>
-                      <span>{step.step}</span>
-                      <span>
-                        {step.source} · {step.latencyMs}ms
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
 
               <div
                 className={`${styles.resultBody} markdown-prose`}
@@ -339,7 +318,7 @@ export function HybridInspector({
               <div className={styles.resultFooter}>
                 <span className={styles.modeHint}>
                   {latestOutput.matches.length > 0
-                    ? `${latestOutput.matches.length} tokens restored locally`
+                    ? `${latestOutput.matches.length} secrets restored locally`
                     : latestOutput.actionLabel}
                 </span>
                 <button
@@ -349,7 +328,7 @@ export function HybridInspector({
                   disabled={!note}
                 >
                   <ArrowDownToLine size={12} />
-                  Append to Note
+                  Save to Note
                 </button>
               </div>
             </div>
@@ -368,18 +347,18 @@ export function HybridInspector({
             </div>
             <div className={styles.kpiCard}>
               <span className={styles.kpiValue}>{metrics.totalPii}</span>
-              <span className={styles.kpiLabel}>PII Tokens Shielded</span>
+              <span className={styles.kpiLabel}>Secrets Shielded</span>
             </div>
             <div className={styles.kpiCard}>
               <span className={styles.kpiValue}>
                 {metrics.avgLocalMs ? `${metrics.avgLocalMs}ms` : '—'}
               </span>
-              <span className={styles.kpiLabel}>Avg On-Device</span>
+              <span className={styles.kpiLabel}>Avg Local</span>
             </div>
           </div>
 
           <div className={styles.sectionLabel}>
-            <span>Execution Ledger</span>
+            <span>Execution Log</span>
             {telemetry.length > 0 && (
               <button
                 type="button"
@@ -394,7 +373,7 @@ export function HybridInspector({
           <div className={styles.ledgerList}>
             {telemetry.length === 0 ? (
               <div className={styles.modeHint}>
-                Run any AI action to record live `inferenceSource` telemetry.
+                Run any AI action to record live execution proof.
               </div>
             ) : (
               telemetry.map((entry) => (
@@ -414,7 +393,7 @@ export function HybridInspector({
                   <div className={styles.ledgerSub}>
                     <span>{entry.requestedMode}</span>
                     <span>
-                      {entry.latencyMs}ms · {entry.piiRedactedCount} PII
+                      {entry.latencyMs}ms · {entry.piiRedactedCount} hidden
                     </span>
                   </div>
                 </div>

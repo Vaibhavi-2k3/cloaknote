@@ -16,6 +16,6 @@ describe('CloakNote App', () => {
     expect(
       screen.getByRole('button', { name: /Synthesize All 3 Notes/i }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/sensitive tokens detected locally/i)).toBeInTheDocument();
+    expect(screen.getByText(/sensitive item.*detected locally/i)).toBeInTheDocument();
   });
 });

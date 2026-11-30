@@ -1,13 +1,4 @@
-import {
-  Cpu,
-  FlaskConical,
-  LogIn,
-  LogOut,
-  Settings,
-  ShieldCheck,
-  Wifi,
-  WifiOff,
-} from 'lucide-react';
+import { Cpu, LogOut, Settings, WifiOff } from 'lucide-react';
 import {
   signInAsGuest,
   signInWithGoogleAccount,
@@ -20,9 +11,7 @@ export function TopBar() {
   const {
     deviceCapability,
     simulateNoNano,
-    setSimulateNoNano,
     firebaseConfigured,
-    appCheckActive,
     authUser,
     setSettingsOpen,
     setAIError,
@@ -30,8 +19,6 @@ export function TopBar() {
 
   const nanoReady =
     !simulateNoNano && deviceCapability.onDeviceStatus === 'readily';
-  const nanoDownloadable =
-    !simulateNoNano && deviceCapability.onDeviceStatus === 'after-download';
 
   const handleGuestLogin = async () => {
     try {
@@ -53,89 +40,54 @@ export function TopBar() {
     <header className={styles.topbar}>
       <div className={styles.brandGroup}>
         <span className={styles.brandName}>CloakNote</span>
-        <span className={styles.brandTag}>Firebase Hybrid AI</span>
+        <span className={styles.brandTag}>Hybrid AI</span>
       </div>
 
       <div className={styles.statusStrip}>
         <span
           className={`${styles.pill} ${
-            nanoReady
-              ? styles.pillOnDevice
-              : nanoDownloadable
-                ? styles.pillWarn
-                : styles.pillInCloud
+            nanoReady ? styles.pillOnDevice : styles.pillInCloud
           }`}
           title={deviceCapability.browserSummary}
         >
           <Cpu size={13} />
           {simulateNoNano
-            ? 'Nano Simulated Off'
+            ? 'Fallback Test Mode'
             : nanoReady
-              ? 'Gemini Nano Ready'
-              : nanoDownloadable
-                ? 'Nano Downloadable'
-                : 'Cloud Fallback Active'}
+              ? 'On-Device Nano Ready'
+              : 'Cloud Fallback Active'}
         </span>
 
-        <span
-          className={`${styles.pill} ${
-            deviceCapability.online ? '' : styles.pillOffline
-          }`}
-        >
-          {deviceCapability.online ? <Wifi size={13} /> : <WifiOff size={13} />}
-          {deviceCapability.online ? 'Online' : 'Offline'}
-        </span>
-
-        <span
-          className={`${styles.pill} ${
-            appCheckActive ? styles.pillOnDevice : styles.pillWarn
-          }`}
-          title="Firebase App Check status"
-        >
-          <ShieldCheck size={13} />
-          {appCheckActive
-            ? 'App Check Active'
-            : firebaseConfigured
-              ? 'App Check Debug/Optional'
-              : 'Needs Firebase Config'}
-        </span>
+        {!deviceCapability.online && (
+          <span className={`${styles.pill} ${styles.pillOffline}`}>
+            <WifiOff size={13} />
+            Offline
+          </span>
+        )}
       </div>
 
       <div className={styles.actions}>
-        <button
-          type="button"
-          className={`${styles.toggleBtn} ${
-            simulateNoNano ? styles.toggleBtnActive : ''
-          }`}
-          onClick={() => setSimulateNoNano(!simulateNoNano)}
-          title="Simulate a device without Gemini Nano to test automatic Cloud Gemini fallback"
-        >
-          <FlaskConical size={13} />
-          {simulateNoNano ? 'Fallback Sim: ON' : 'Sim No Nano'}
-        </button>
-
         {firebaseConfigured &&
           (authUser ? (
             <button
               type="button"
               className={styles.iconBtn}
               onClick={() => void signOutAccount()}
-              title="Sign out of synced workspace"
+              title="Sign out"
             >
               <LogOut size={13} />
               {authUser.isAnonymous
                 ? 'Guest'
-                : authUser.displayName?.split(' ')[0] || 'Signed In'}
+                : authUser.displayName?.split(' ')[0] || 'Account'}
             </button>
           ) : (
             <>
               <button
                 type="button"
-                className={styles.iconBtn}
+                className={styles.toggleBtn}
                 onClick={() => void handleGuestLogin()}
-                title="1-click Anonymous Auth for testing Firestore sync"
+                title="Try Firestore sync as a guest"
               >
-                <LogIn size={13} />
                 Guest
               </button>
               <button
@@ -143,20 +95,18 @@ export function TopBar() {
                 className={`${styles.iconBtn} ${styles.primaryActionBtn}`}
                 onClick={() => void handleGoogleLogin()}
               >
-                Google Sync
+                Sign in
               </button>
             </>
           ))}
 
         <button
           type="button"
-          className={`${styles.iconBtn} ${
-            !firebaseConfigured ? styles.primaryActionBtn : ''
-          }`}
+          className={styles.iconBtn}
           onClick={() => setSettingsOpen(true)}
         >
           <Settings size={13} />
-          {firebaseConfigured ? 'Config & Health' : 'Connect Firebase'}
+          {firebaseConfigured ? 'Settings' : 'Connect Firebase'}
         </button>
       </div>
     </header>

@@ -61,6 +61,18 @@
   justify-content: space-between;
 }
 
+.modeSelect {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface-sheet);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--ink-primary);
+  cursor: pointer;
+}
+
 .modeGrid {
   display: grid;
   grid-template-columns: 1fr 1fr;

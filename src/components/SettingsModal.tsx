@@ -20,6 +20,8 @@ export function SettingsModal({ onReinitializeFirebase }: SettingsModalProps) {
     remoteConfig,
     firebaseConfigured,
     appCheckActive,
+    simulateNoNano,
+    setSimulateNoNano,
   } = useAppStore();
 
   const existing = resolveFirebaseConfig();
@@ -119,6 +121,27 @@ export function SettingsModal({ onReinitializeFirebase }: SettingsModalProps) {
               </div>
             </div>
             <p className={styles.hint}>{deviceCapability.browserSummary}</p>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 12,
+                padding: '8px 10px',
+                borderRadius: 4,
+                border: '1px solid var(--border-hairline)',
+                background: 'var(--surface-paper)',
+                fontSize: '0.8125rem',
+                cursor: 'pointer',
+              }}
+            >
+              <span>Simulate unsupported browser (force Cloud fallback test)</span>
+              <input
+                type="checkbox"
+                checked={simulateNoNano}
+                onChange={(e) => setSimulateNoNano(e.target.checked)}
+              />
+            </label>
             <p className={styles.hint}>
               To test on-device Gemini Nano locally in Chrome Desktop (139+): enable{' '}
               <span className={styles.codeLine}>

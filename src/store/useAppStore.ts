@@ -89,7 +89,7 @@ export const useAppStore = create<AppState>((set) => ({
   selectedNoteId: 'note-incident-vault',
   vaultFilter: 'all',
   searchQuery: '',
-  editorView: 'split',
+  editorView: 'write',
 
   routingMode: 'PREFER_ON_DEVICE',
   shieldBeforeCloud: true,
