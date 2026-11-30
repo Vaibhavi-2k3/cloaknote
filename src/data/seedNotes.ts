@@ -43,9 +43,9 @@ At 02:14 UTC, webhook retries spiked to 1,420 req/min after a partner rotated si
   },
   {
     id: 'note-launch-synced',
-    title: 'Hybrid AI Launch Checklist (Synced Workspace)',
-    vault: 'synced',
-    tags: ['launch', 'firebase', 'product'],
+    title: 'Hybrid AI Launch Checklist',
+    vault: 'local',
+    tags: ['launch', 'firebase', 'private'],
     createdAt: now - 1000 * 60 * 520,
     updatedAt: now - 1000 * 60 * 12,
     content: `## Release Gate

@@ -1,6 +1,5 @@
 import { Cloud, ImagePlus, Lock, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react';
 import { useMemo, useRef, type ChangeEvent } from 'react';
-import { deleteSyncedNoteFromFirestore } from '../services/cloudSync';
 import { useAppStore } from '../store/useAppStore';
 import type { NoteRecord } from '../types/cloaknote';
 import { renderSafeMarkdown } from '../utils/markdown';
@@ -19,7 +18,8 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
     editorView,
     setEditorView,
     setSelectedNoteId,
-    authUser,
+    vaultAccountKey,
+    routingMode,
     isRunningAI,
   } = useAppStore();
 
@@ -49,12 +49,9 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
     ? note.content.trim().split(/\s+/).length
     : 0;
 
-  const handleDelete = async () => {
+  const handleDelete = () => {
     const remaining = allNotes.filter((n) => n.id !== note.id);
     deleteVaultNote(note.id);
-    if (note.vault === 'synced' && authUser) {
-      await deleteSyncedNoteFromFirestore(authUser.uid, note.id).catch(() => {});
-    }
     setSelectedNoteId(remaining[0]?.id ?? '');
   };
 
@@ -97,10 +94,12 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
                   : styles.vaultSwitchSynced
               }`}
               onClick={handleToggleVault}
+              disabled={note.cloudRemovalPending || (note.vault === 'local' && !vaultAccountKey)}
               title={
-                note.vault === 'local'
-                  ? 'Saved locally in browser IndexedDB. Click to switch to Cloud Sync.'
-                  : 'Syncs to Firestore when signed in. Click to make Local-Only.'
+                note.cloudRemovalPending ? 'Cloud deletion is queued. This note becomes local after the server confirms removal.'
+                  : note.vault === 'local'
+                    ? vaultAccountKey ? 'Stored in this browser. Click to enable Firestore sync.' : 'Sign in to enable Firestore sync.'
+                    : 'Click to remove the cloud copy and keep this note locally.'
               }
             >
               {note.vault === 'local' ? (
@@ -109,7 +108,7 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
                 </>
               ) : (
                 <>
-                  <Cloud size={12} /> Synced
+                  <Cloud size={12} /> {note.cloudRemovalPending ? 'Cloud removal pending' : 'Synced'}
                 </>
               )}
             </button>
@@ -132,7 +131,7 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
             <button
               type="button"
               className={`${styles.iconAction} ${styles.dangerAction}`}
-              onClick={() => void handleDelete()}
+              onClick={handleDelete}
               title="Delete note"
               aria-label="Delete note"
             >
@@ -175,12 +174,12 @@ export function NoteEditor({ note, allNotes, onImageExtract }: NoteEditorProps) 
             <button
               type="button"
               className={styles.uploadBtn}
-              disabled={isRunningAI}
+              disabled={isRunningAI || routingMode === 'ONLY_ON_DEVICE'}
               onClick={() => fileInputRef.current?.click()}
               title="Upload an image to extract text notes using Cloud Gemini"
             >
               <ImagePlus size={13} />
-              Scan Image
+              Scan Image (Cloud)
             </button>
           </div>
         </div>

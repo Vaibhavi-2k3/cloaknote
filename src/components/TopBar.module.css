@@ -1,4 +1,5 @@
 .topbar {
+  flex-shrink: 0;
   height: var(--header-height);
   display: flex;
   align-items: center;
@@ -147,6 +148,20 @@
 
 @media (max-width: 960px) {
   .statusStrip {
+    display: none;
+  }
+}
+
+@media (max-width: 700px) {
+  .topbar {
+    height: auto;
+    padding: var(--space-3);
+    flex-wrap: wrap;
+  }
+  .actions {
+    flex-wrap: wrap;
+  }
+  .brandTag {
     display: none;
   }
 }

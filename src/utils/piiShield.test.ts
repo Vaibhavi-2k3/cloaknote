@@ -41,4 +41,29 @@ describe('piiShield', () => {
     );
     expect(matches).toHaveLength(3);
   });
+
+  it('fully masks ungrouped currency amounts and unformatted international phones', () => {
+    const raw = 'Budget $178000 and $1234.56; call +919876543210 or 9876543210.';
+    const result = scrubSensitiveData(raw);
+    expect(result.scrubbedText).toBe('Budget [AMOUNT_1] and [AMOUNT_2]; call [PHONE_1] or [PHONE_2].');
+    expect(rehydrateSensitiveData(result.scrubbedText, result.matches)).toBe(raw);
+  });
+
+  it('avoids collisions with literal placeholders already in the note', () => {
+    const raw = 'Literal [EMAIL_1], contact alice@example.com.';
+    const result = scrubSensitiveData(raw);
+    expect(result.scrubbedText).toBe('Literal [EMAIL_1], contact [EMAIL_2].');
+    expect(rehydrateSensitiveData(result.scrubbedText, result.matches)).toBe(raw);
+  });
+
+  it('does not let semantic entities corrupt generated tokens or cascade during restoration', () => {
+    const raw = 'Email alice@example.com to discuss EMAIL.';
+    const result = scrubSensitiveData(raw, [{ original: 'EMAIL' }]);
+    expect(result.scrubbedText).toBe('Email [EMAIL_1] to discuss [ENTITY_1].');
+    expect(rehydrateSensitiveData(result.scrubbedText, result.matches)).toBe(raw);
+    expect(rehydrateSensitiveData('[ENTITY_1]', [
+      { token: '[ENTITY_1]', original: '[EMAIL_1]', category: 'PERSON_OR_ORG', source: 'on-device-ai' },
+      { token: '[EMAIL_1]', original: 'alice@example.com', category: 'EMAIL', source: 'pattern' },
+    ])).toBe('[EMAIL_1]');
+  });
 });

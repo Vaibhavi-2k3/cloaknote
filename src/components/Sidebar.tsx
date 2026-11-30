@@ -26,6 +26,8 @@ export function Sidebar({ notes }: SidebarProps) {
     setVaultFilter,
     searchQuery,
     setSearchQuery,
+    vaultAccountKey,
+    storageError,
   } = useAppStore();
 
   const filteredNotes = useMemo(() => {
@@ -60,7 +62,9 @@ export function Sidebar({ notes }: SidebarProps) {
           </button>
           <button
             type="button"
-            className={styles.newBtn}
+              className={styles.newBtn}
+              disabled={!vaultAccountKey}
+              title={vaultAccountKey ? 'Create a synced note' : 'Sign in to create synced notes'}
             onClick={() => handleCreate('synced')}
           >
             <Plus size={13} />
@@ -151,7 +155,7 @@ export function Sidebar({ notes }: SidebarProps) {
       </div>
 
       <div className={styles.footer}>
-        <span>TinyBase IndexedDB</span>
+        <span>{storageError ? 'In-memory storage' : 'TinyBase IndexedDB'}</span>
         <span>{notes.length} notes</span>
       </div>
     </aside>

@@ -1,5 +1,5 @@
 import { getAI, GoogleAIBackend, type AI } from 'firebase/ai';
-import { initializeApp, getApps, type FirebaseApp, type FirebaseOptions } from 'firebase/app';
+import { deleteApp, initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import {
   initializeAppCheck,
   ReCaptchaV3Provider,
@@ -8,6 +8,7 @@ import {
 import {
   getAuth,
   GoogleAuthProvider,
+  linkWithPopup,
   signInAnonymously,
   signInWithPopup,
   signOut,
@@ -23,8 +24,10 @@ import {
   type RemoteConfig,
 } from 'firebase/remote-config';
 import type { RemoteRoutingConfig, RoutingPreference } from '../types/cloaknote';
-
-const RUNTIME_CONFIG_KEY = 'cloaknote_firebase_config_v1';
+import { resolveFirebaseConfig } from './firebaseConfig';
+export { resolveFirebaseConfig, saveRuntimeFirebaseOverride } from './firebaseConfig';
+export type { RuntimeFirebaseInput } from './firebaseConfig';
+export { onIdTokenChanged } from 'firebase/auth';
 
 export interface FirebaseBundle {
   app: FirebaseApp;
@@ -35,96 +38,8 @@ export interface FirebaseBundle {
   remoteConfig: RemoteConfig | null;
 }
 
-export interface RuntimeFirebaseInput {
-  apiKey: string;
-  authDomain: string;
-  projectId: string;
-  storageBucket?: string;
-  messagingSenderId?: string;
-  appId: string;
-  recaptchaSiteKey?: string;
-  appCheckDebugToken?: string;
-}
-
-function readRuntimeOverride(): RuntimeFirebaseInput | null {
-  try {
-    const raw = localStorage.getItem(RUNTIME_CONFIG_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<RuntimeFirebaseInput>;
-    if (!parsed.apiKey || !parsed.projectId || !parsed.appId) return null;
-    return {
-      apiKey: parsed.apiKey,
-      authDomain: parsed.authDomain || `${parsed.projectId}.firebaseapp.com`,
-      projectId: parsed.projectId,
-      storageBucket: parsed.storageBucket || `${parsed.projectId}.firebasestorage.app`,
-      messagingSenderId: parsed.messagingSenderId || '',
-      appId: parsed.appId,
-      recaptchaSiteKey: parsed.recaptchaSiteKey,
-      appCheckDebugToken: parsed.appCheckDebugToken,
-    };
-  } catch {
-    return null;
-  }
-}
-
-export function saveRuntimeFirebaseOverride(input: RuntimeFirebaseInput | null): void {
-  try {
-    if (!input) {
-      localStorage.removeItem(RUNTIME_CONFIG_KEY);
-      return;
-    }
-    localStorage.setItem(RUNTIME_CONFIG_KEY, JSON.stringify(input));
-  } catch {
-    // Ignore storage issues
-  }
-}
-
-export function resolveFirebaseConfig(): {
-  options: FirebaseOptions | null;
-  recaptchaSiteKey: string;
-  appCheckDebugToken: string;
-} {
-  const override = readRuntimeOverride();
-  const apiKey = override?.apiKey || import.meta.env.VITE_FIREBASE_API_KEY || '';
-  const projectId = override?.projectId || import.meta.env.VITE_FIREBASE_PROJECT_ID || '';
-  const appId = override?.appId || import.meta.env.VITE_FIREBASE_APP_ID || '';
-  const authDomain =
-    override?.authDomain ||
-    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN ||
-    (projectId ? `${projectId}.firebaseapp.com` : '');
-  const storageBucket =
-    override?.storageBucket ||
-    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET ||
-    (projectId ? `${projectId}.firebasestorage.app` : '');
-  const messagingSenderId =
-    override?.messagingSenderId || import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || '';
-
-  const recaptchaSiteKey =
-    override?.recaptchaSiteKey || import.meta.env.VITE_FIREBASE_RECAPTCHA_SITE_KEY || '';
-  const appCheckDebugToken =
-    override?.appCheckDebugToken ||
-    import.meta.env.VITE_FIREBASE_APPCHECK_DEBUG_TOKEN ||
-    '';
-
-  if (!apiKey || !projectId || !appId) {
-    return { options: null, recaptchaSiteKey, appCheckDebugToken };
-  }
-
-  return {
-    options: {
-      apiKey,
-      authDomain,
-      projectId,
-      storageBucket,
-      messagingSenderId,
-      appId,
-    },
-    recaptchaSiteKey,
-    appCheckDebugToken,
-  };
-}
-
 let cachedBundle: FirebaseBundle | null = null;
+let managedApp: FirebaseApp | null = null;
 
 export function getFirebaseBundle(): FirebaseBundle | null {
   if (cachedBundle) return cachedBundle;
@@ -137,9 +52,18 @@ export function getFirebaseBundle(): FirebaseBundle | null {
     const globalObj = globalThis as Record<string, unknown>;
     globalObj.FIREBASE_APPCHECK_DEBUG_TOKEN =
       appCheckDebugToken === 'true' ? true : appCheckDebugToken;
+  } else {
+    delete (globalThis as Record<string, unknown>).FIREBASE_APPCHECK_DEBUG_TOKEN;
   }
 
-  const app = getApps().length > 0 ? getApps()[0] : initializeApp(options);
+  const apps = getApps();
+  const matchingApp = apps.find((candidate) =>
+    (candidate.name === '[DEFAULT]' || candidate.name === 'cloaknote') &&
+    Object.entries(options).every(([key, value]) => candidate.options[key as keyof typeof options] === value));
+  // Keep the default app name on ordinary installs so existing anonymous Auth sessions survive upgrades.
+  const app = matchingApp ?? initializeApp(options,
+    apps.some((candidate) => candidate.name === '[DEFAULT]') ? 'cloaknote' : undefined);
+  managedApp = app;
 
   let appCheck: AppCheck | null = null;
   if (recaptchaSiteKey || appCheckDebugToken) {
@@ -178,8 +102,11 @@ export function getFirebaseBundle(): FirebaseBundle | null {
   return cachedBundle;
 }
 
-export function resetFirebaseBundle(): void {
+export async function resetFirebaseBundle(): Promise<void> {
+  const app = managedApp;
+  managedApp = null;
   cachedBundle = null;
+  if (app && getApps().includes(app)) await deleteApp(app);
 }
 
 function normalizeRoutingMode(raw: string): RoutingPreference {
@@ -194,8 +121,9 @@ function normalizeRoutingMode(raw: string): RoutingPreference {
   return 'PREFER_ON_DEVICE';
 }
 
-export async function loadRemoteRoutingConfig(): Promise<RemoteRoutingConfig> {
-  const bundle = getFirebaseBundle();
+export async function loadRemoteRoutingConfig(
+  bundle: FirebaseBundle | null = getFirebaseBundle(),
+): Promise<RemoteRoutingConfig> {
   const fallbackModel =
     import.meta.env.VITE_FIREBASE_CLOUD_MODEL || 'gemini-3.5-flash-lite';
 
@@ -218,7 +146,7 @@ export async function loadRemoteRoutingConfig(): Promise<RemoteRoutingConfig> {
       cloudFallbackModel:
         getString(bundle.remoteConfig, 'cloud_fallback_model') || fallbackModel,
       onDeviceCharLimit:
-        getNumber(bundle.remoteConfig, 'on_device_char_limit') || 6000,
+        Math.max(256, Math.min(100_000, getNumber(bundle.remoteConfig, 'on_device_char_limit') || 6000)),
       enableShieldByDefault: getBoolean(
         bundle.remoteConfig,
         'enable_shield_by_default',
@@ -246,7 +174,11 @@ export async function signInWithGoogleAccount(): Promise<void> {
   const bundle = getFirebaseBundle();
   if (!bundle) throw new Error('Firebase is not configured yet.');
   const provider = new GoogleAuthProvider();
-  await signInWithPopup(bundle.auth, provider);
+  if (bundle.auth.currentUser?.isAnonymous) {
+    await linkWithPopup(bundle.auth.currentUser, provider);
+  } else {
+    await signInWithPopup(bundle.auth, provider);
+  }
 }
 
 export async function signOutAccount(): Promise<void> {

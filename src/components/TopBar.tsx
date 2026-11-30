@@ -1,9 +1,4 @@
 import { Cpu, LogOut, Settings, WifiOff } from 'lucide-react';
-import {
-  signInAsGuest,
-  signInWithGoogleAccount,
-  signOutAccount,
-} from '../services/firebaseApp';
 import { useAppStore } from '../store/useAppStore';
 import styles from './TopBar.module.css';
 
@@ -15,6 +10,9 @@ export function TopBar() {
     authUser,
     setSettingsOpen,
     setAIError,
+    pendingSyncCount,
+    syncing,
+    syncError,
   } = useAppStore();
 
   const nanoReady =
@@ -22,6 +20,7 @@ export function TopBar() {
 
   const handleGuestLogin = async () => {
     try {
+      const { signInAsGuest } = await import('../services/firebaseApp');
       await signInAsGuest();
     } catch (err) {
       setAIError(err instanceof Error ? err.message : 'Guest sign-in failed.');
@@ -30,9 +29,19 @@ export function TopBar() {
 
   const handleGoogleLogin = async () => {
     try {
+      const { signInWithGoogleAccount } = await import('../services/firebaseApp');
       await signInWithGoogleAccount();
     } catch (err) {
       setAIError(err instanceof Error ? err.message : 'Google sign-in failed.');
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      const { signOutAccount } = await import('../services/firebaseApp');
+      await signOutAccount();
+    } catch (error) {
+      setAIError(error instanceof Error ? error.message : 'Sign-out failed.');
     }
   };
 
@@ -67,12 +76,17 @@ export function TopBar() {
       </div>
 
       <div className={styles.actions}>
+        {authUser && <span className={styles.pill} role="status">
+          {syncError ? 'Sync needs attention' : syncing ? 'Syncing…' : pendingSyncCount ? `${pendingSyncCount} queued` : 'No pending changes'}
+        </span>}
+        {authUser?.isAnonymous && <button type="button" className={styles.iconBtn}
+          onClick={() => void handleGoogleLogin()}>Link Google</button>}
         {firebaseConfigured &&
           (authUser ? (
             <button
               type="button"
               className={styles.iconBtn}
-              onClick={() => void signOutAccount()}
+              onClick={() => void handleSignOut()}
               title="Sign out"
             >
               <LogOut size={13} />

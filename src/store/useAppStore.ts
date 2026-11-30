@@ -12,6 +12,7 @@ import type {
 export type EditorViewMode = 'split' | 'write' | 'preview';
 
 export interface ActiveAIOutput {
+  noteId: string;
   title: string;
   content: string;
   source: ExecutedSource;
@@ -52,6 +53,12 @@ interface AppState {
   firebaseConfigured: boolean;
   appCheckActive: boolean;
   settingsOpen: boolean;
+  vaultAccountKey: string | null;
+  vaultReady: boolean;
+  storageError: string | null;
+  syncError: string | null;
+  pendingSyncCount: number;
+  syncing: boolean;
 
   setSelectedNoteId: (id: string) => void;
   setVaultFilter: (filter: 'all' | VaultScope) => void;
@@ -67,16 +74,20 @@ interface AppState {
   clearTelemetry: () => void;
   setDeviceCapability: (cap: Partial<DeviceCapabilityState>) => void;
   setRemoteConfig: (cfg: RemoteRoutingConfig) => void;
-  setAuthUser: (user: AuthUserSummary | null) => void;
+  setAuthSession: (user: AuthUserSummary | null, accountKey: string | null) => void;
+  setVaultReady: (ready: boolean) => void;
+  setStorageError: (error: string | null) => void;
+  setSyncStatus: (status: Partial<Pick<AppState, 'syncError' | 'pendingSyncCount' | 'syncing'>>) => void;
   setFirebaseStatus: (configured: boolean, appCheckActive: boolean) => void;
   setSettingsOpen: (open: boolean) => void;
 }
 
-const TELEMETRY_STORAGE_KEY = 'cloaknote_telemetry_v1';
+const telemetryStorageKey = (accountKey: string | null) =>
+  `cloaknote_telemetry_v2:${accountKey ?? 'local'}`;
 
-function loadSavedTelemetry(): TelemetryEntry[] {
+function loadSavedTelemetry(accountKey: string | null): TelemetryEntry[] {
   try {
-    const raw = localStorage.getItem(TELEMETRY_STORAGE_KEY);
+    const raw = localStorage.getItem(telemetryStorageKey(accountKey));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed.slice(0, 40) : [];
@@ -85,7 +96,7 @@ function loadSavedTelemetry(): TelemetryEntry[] {
   }
 }
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>((set, get) => ({
   selectedNoteId: 'note-incident-vault',
   vaultFilter: 'all',
   searchQuery: '',
@@ -99,7 +110,7 @@ export const useAppStore = create<AppState>((set) => ({
   activeRunStep: null,
   aiError: null,
   latestOutput: null,
-  telemetry: loadSavedTelemetry(),
+  telemetry: loadSavedTelemetry(null),
 
   deviceCapability: {
     chromePromptApiSupported: false,
@@ -119,6 +130,12 @@ export const useAppStore = create<AppState>((set) => ({
   firebaseConfigured: false,
   appCheckActive: false,
   settingsOpen: false,
+  vaultAccountKey: null,
+  vaultReady: false,
+  storageError: null,
+  syncError: null,
+  pendingSyncCount: 0,
+  syncing: false,
 
   setSelectedNoteId: (selectedNoteId) => set({ selectedNoteId, aiError: null }),
   setVaultFilter: (vaultFilter) => set({ vaultFilter }),
@@ -128,14 +145,14 @@ export const useAppStore = create<AppState>((set) => ({
   setShieldBeforeCloud: (shieldBeforeCloud) => set({ shieldBeforeCloud }),
   setSimulateNoNano: (simulateNoNano) => set({ simulateNoNano }),
   setRunningAI: (isRunningAI, activeRunStep = null) =>
-    set({ isRunningAI, activeRunStep, aiError: isRunningAI ? null : undefined }),
+    set((state) => ({ isRunningAI, activeRunStep, aiError: isRunningAI ? null : state.aiError })),
   setAIError: (aiError) => set({ aiError, isRunningAI: false, activeRunStep: null }),
   setLatestOutput: (latestOutput) => set({ latestOutput }),
   addTelemetryEntry: (entry) =>
     set((state) => {
       const next = [entry, ...state.telemetry].slice(0, 40);
       try {
-        localStorage.setItem(TELEMETRY_STORAGE_KEY, JSON.stringify(next));
+        localStorage.setItem(telemetryStorageKey(state.vaultAccountKey), JSON.stringify(next));
       } catch {
         // Ignore quota errors
       }
@@ -143,7 +160,7 @@ export const useAppStore = create<AppState>((set) => ({
     }),
   clearTelemetry: () => {
     try {
-      localStorage.removeItem(TELEMETRY_STORAGE_KEY);
+      localStorage.removeItem(telemetryStorageKey(get().vaultAccountKey));
     } catch {
       // Ignore
     }
@@ -154,7 +171,17 @@ export const useAppStore = create<AppState>((set) => ({
       deviceCapability: { ...state.deviceCapability, ...cap },
     })),
   setRemoteConfig: (remoteConfig) => set({ remoteConfig }),
-  setAuthUser: (authUser) => set({ authUser }),
+  setAuthSession: (authUser, vaultAccountKey) => set((state) => ({
+    authUser, vaultAccountKey,
+    ...(state.vaultAccountKey !== vaultAccountKey ? {
+      latestOutput: null, telemetry: loadSavedTelemetry(vaultAccountKey),
+      aiError: null, isRunningAI: false, activeRunStep: null,
+      syncError: null, pendingSyncCount: 0, syncing: false,
+    } : {}),
+  })),
+  setVaultReady: (vaultReady) => set({ vaultReady }),
+  setStorageError: (storageError) => set({ storageError }),
+  setSyncStatus: (status) => set(status),
   setFirebaseStatus: (firebaseConfigured, appCheckActive) =>
     set({ firebaseConfigured, appCheckActive }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),

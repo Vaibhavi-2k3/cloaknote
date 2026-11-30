@@ -13,9 +13,37 @@
   overflow: hidden;
 }
 
+.notice {
+  padding: 8px 20px;
+  background: var(--shield-bg);
+  color: var(--shield-ink);
+  border-bottom: 1px solid var(--shield-border);
+  font-size: var(--text-sm);
+}
+
+.loading {
+  padding: var(--space-6);
+}
+
 @media (max-width: 900px) {
   .workspace {
     flex-direction: column;
     overflow-y: auto;
+  }
+  .workspace > * {
+    width: 100%;
+    height: auto;
+    flex: none;
+  }
+  .workspace > :first-child {
+    max-height: 280px;
+  }
+  .workspace > :nth-child(2) {
+    height: 70vh;
+    min-height: 480px;
+  }
+  .workspace > :last-child {
+    height: 70vh;
+    min-height: 420px;
   }
 }

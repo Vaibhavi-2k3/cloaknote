@@ -1,10 +1,9 @@
 import { RefreshCw, X } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import {
-  resetFirebaseBundle,
   resolveFirebaseConfig,
   saveRuntimeFirebaseOverride,
-} from '../services/firebaseApp';
+} from '../services/firebaseConfig';
 import { useAppStore } from '../store/useAppStore';
 import styles from './SettingsModal.module.css';
 
@@ -34,9 +33,11 @@ export function SettingsModal({ onReinitializeFirebase }: SettingsModalProps) {
     existing.recaptchaSiteKey || '',
   );
   const [appCheckDebugToken, setAppCheckDebugToken] = useState(
-    existing.appCheckDebugToken || 'true',
+    existing.appCheckDebugToken || '',
   );
   const [savedNotice, setSavedNotice] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [saving, setSaving] = useState(false);
 
   if (!settingsOpen) return null;
 
@@ -44,24 +45,43 @@ export function SettingsModal({ onReinitializeFirebase }: SettingsModalProps) {
     e.preventDefault();
     if (!apiKey.trim() || !projectId.trim() || !appId.trim()) return;
 
-    saveRuntimeFirebaseOverride({
-      apiKey: apiKey.trim(),
-      projectId: projectId.trim(),
-      appId: appId.trim(),
-      authDomain: authDomain.trim() || `${projectId.trim()}.firebaseapp.com`,
-      recaptchaSiteKey: recaptchaSiteKey.trim() || undefined,
-      appCheckDebugToken: appCheckDebugToken.trim() || undefined,
-    });
-    resetFirebaseBundle();
-    await onReinitializeFirebase();
-    setSavedNotice('Firebase configuration applied.');
+    setSaving(true);
+    setSaveError('');
+    setSavedNotice('');
+    try {
+      saveRuntimeFirebaseOverride({
+        apiKey: apiKey.trim(),
+        projectId: projectId.trim(),
+        appId: appId.trim(),
+        authDomain: authDomain.trim() || `${projectId.trim()}.firebaseapp.com`,
+        recaptchaSiteKey: recaptchaSiteKey.trim(),
+        appCheckDebugToken: appCheckDebugToken.trim(),
+      });
+      await onReinitializeFirebase();
+      setSavedNotice('Firebase configuration applied.');
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Could not connect to Firebase.');
+    } finally { setSaving(false); }
   };
 
   const handleClearOverride = async () => {
-    saveRuntimeFirebaseOverride(null);
-    resetFirebaseBundle();
-    await onReinitializeFirebase();
-    setSavedNotice('Cleared browser override; reverted to .env values.');
+    setSaving(true);
+    setSaveError('');
+    setSavedNotice('');
+    try {
+      saveRuntimeFirebaseOverride(null);
+      await onReinitializeFirebase();
+      const config = resolveFirebaseConfig();
+      setApiKey(config.options?.apiKey ?? '');
+      setProjectId(config.options?.projectId ?? '');
+      setAppId(config.options?.appId ?? '');
+      setAuthDomain(config.options?.authDomain ?? '');
+      setRecaptchaSiteKey(config.recaptchaSiteKey);
+      setAppCheckDebugToken(config.appCheckDebugToken);
+      setSavedNotice('Cleared browser override; reverted to .env values.');
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : 'Could not reset Firebase.');
+    } finally { setSaving(false); }
   };
 
   return (
@@ -105,8 +125,8 @@ export function SettingsModal({ onReinitializeFirebase }: SettingsModalProps) {
                 <span className={styles.diagVal}>
                   {appCheckActive
                     ? existing.recaptchaSiteKey
-                      ? 'reCAPTCHA v3 Active'
-                      : 'Debug Token Active'
+                      ? 'reCAPTCHA v3 Initialized'
+                      : 'Debug Token Configured'
                     : 'Not Initialized'}
                 </span>
               </div>
@@ -225,18 +245,20 @@ export function SettingsModal({ onReinitializeFirebase }: SettingsModalProps) {
             </div>
 
             {savedNotice && <p className={styles.hint}>{savedNotice}</p>}
+            {saveError && <p role="alert">{saveError}</p>}
 
             <div className={styles.footerRow}>
               <button
                 type="button"
                 className={styles.btn}
+                disabled={saving}
                 onClick={() => void handleClearOverride()}
               >
                 Reset Override
               </button>
-              <button type="submit" className={`${styles.btn} ${styles.btnPrimary}`}>
+              <button type="submit" disabled={saving} className={`${styles.btn} ${styles.btnPrimary}`}>
                 <RefreshCw size={12} style={{ marginRight: 6 }} />
-                Save & Connect
+                {saving ? 'Connecting…' : 'Save & Connect'}
               </button>
             </div>
           </form>

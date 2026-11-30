@@ -1,33 +1,21 @@
-import { onAuthStateChanged } from 'firebase/auth';
 import type { InlineDataPart } from 'firebase/ai';
-import { useCallback, useEffect } from 'react';
+import { lazy, Suspense, useCallback, useEffect } from 'react';
 import styles from './App.module.css';
 import { HybridInspector } from './components/HybridInspector';
 import { NoteEditor } from './components/NoteEditor';
-import { SettingsModal } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
-import {
-  fetchSyncedNotesFromFirestore,
-  logTelemetryToFirestore,
-  syncNoteToFirestore,
-} from './services/cloudSync';
-import {
-  getFirebaseBundle,
-  loadRemoteRoutingConfig,
-} from './services/firebaseApp';
-import {
-  buildCrossNoteCorpus,
-  detectHybridCapabilities,
-  executeHybridAI,
-} from './services/hybridAI';
+import { useFirebaseWorkspace } from './services/useFirebaseWorkspace';
+import { detectHybridCapabilities } from './services/deviceCapabilities';
+import type { HybridRunResult } from './services/hybridAI';
+import { buildCrossNoteCorpus } from './utils/noteCorpus';
 import { useAppStore } from './store/useAppStore';
 import type { HybridActionKind, TelemetryEntry } from './types/cloaknote';
-import {
-  initTinyBaseVault,
-  upsertSyncedNotes,
-  useNotesList,
-} from './vault/tinybaseVault';
+import { useNotesList } from './vault/tinybaseVault';
+
+const SettingsModal = lazy(() => import('./components/SettingsModal').then((module) => ({
+  default: module.SettingsModal,
+})));
 
 async function fileToInlineDataPart(file: File): Promise<InlineDataPart> {
   const buffer = await file.arrayBuffer();
@@ -45,53 +33,32 @@ async function fileToInlineDataPart(file: File): Promise<InlineDataPart> {
 }
 
 export function App() {
+  const reinitializeFirebase = useFirebaseWorkspace();
   const notes = useNotesList();
   const {
     selectedNoteId,
     setSelectedNoteId,
     routingMode,
-    setRoutingMode,
     shieldBeforeCloud,
-    setShieldBeforeCloud,
     simulateNoNano,
     remoteConfig,
-    setRemoteConfig,
     authUser,
-    setAuthUser,
-    setFirebaseStatus,
     setDeviceCapability,
     setRunningAI,
     setAIError,
     setLatestOutput,
     addTelemetryEntry,
     deviceCapability,
+    vaultReady,
+    storageError,
+    syncError,
+    settingsOpen,
   } = useAppStore();
 
   const activeNote =
     notes.find((n) => n.id === selectedNoteId) ?? notes[0] ?? undefined;
 
-  const initFirebaseState = useCallback(async () => {
-    const bundle = getFirebaseBundle();
-    if (!bundle) {
-      setFirebaseStatus(false, false);
-      setAuthUser(null);
-      return;
-    }
-
-    setFirebaseStatus(true, Boolean(bundle.appCheck));
-
-    const rc = await loadRemoteRoutingConfig();
-    setRemoteConfig(rc);
-    if (rc.source === 'remote-config') {
-      setRoutingMode(rc.defaultMode);
-      setShieldBeforeCloud(rc.enableShieldByDefault);
-    }
-  }, [setAuthUser, setFirebaseStatus, setRemoteConfig, setRoutingMode, setShieldBeforeCloud]);
-
   useEffect(() => {
-    void initTinyBaseVault();
-    void initFirebaseState();
-
     const refreshCaps = () => {
       void detectHybridCapabilities().then(setDeviceCapability);
     };
@@ -103,54 +70,23 @@ export function App() {
       window.removeEventListener('online', refreshCaps);
       window.removeEventListener('offline', refreshCaps);
     };
-  }, [initFirebaseState, setDeviceCapability]);
+  }, [setDeviceCapability]);
 
   useEffect(() => {
-    const bundle = getFirebaseBundle();
-    if (!bundle) return;
-
-    const unsub = onAuthStateChanged(bundle.auth, (user) => {
-      if (!user) {
-        setAuthUser(null);
-        return;
-      }
-      setAuthUser({
-        uid: user.uid,
-        email: user.email,
-        displayName: user.displayName,
-        isAnonymous: user.isAnonymous,
-      });
-      void fetchSyncedNotesFromFirestore(user.uid)
-        .then(upsertSyncedNotes)
-        .catch(() => {});
-    });
-
-    return unsub;
-  }, [setAuthUser]);
-
-  useEffect(() => {
-    if (!activeNote && notes[0]) {
-      setSelectedNoteId(notes[0].id);
+    if (activeNote && selectedNoteId !== activeNote.id) {
+      setSelectedNoteId(activeNote.id);
     }
-  }, [activeNote, notes, setSelectedNoteId]);
-
-  // Debounced Firestore sync strictly for notes in the 'synced' vault
-  useEffect(() => {
-    if (!activeNote || activeNote.vault !== 'synced' || !authUser) return;
-    const timer = window.setTimeout(() => {
-      void syncNoteToFirestore(authUser.uid, activeNote).catch(() => {});
-    }, 900);
-    return () => window.clearTimeout(timer);
-  }, [activeNote, authUser]);
+  }, [activeNote, selectedNoteId, setSelectedNoteId]);
 
   const recordRun = useCallback(
     async (
       action: HybridActionKind,
       noteId: string,
       noteTitle: string,
-      result: Awaited<ReturnType<typeof executeHybridAI>>,
+      result: HybridRunResult,
     ) => {
       setLatestOutput({
+        noteId,
         title: result.title,
         content: result.content,
         source: result.inferenceSource,
@@ -181,7 +117,17 @@ export function App() {
       addTelemetryEntry(entry);
 
       if (authUser) {
-        void logTelemetryToFirestore(authUser.uid, entry).catch(() => {});
+        const accountAtRun = useAppStore.getState().vaultAccountKey;
+        void import('./services/cloudSync').then((module) => {
+          if (useAppStore.getState().vaultAccountKey === accountAtRun) {
+            return module.logTelemetryToFirestore(authUser.uid, entry);
+          }
+        }).catch((error: unknown) => {
+          if (useAppStore.getState().vaultAccountKey !== accountAtRun) return;
+          useAppStore.getState().setSyncStatus({
+            syncError: `AI completed, but telemetry could not sync: ${error instanceof Error ? error.message : String(error)}`,
+          });
+        });
       }
     },
     [
@@ -198,6 +144,9 @@ export function App() {
     action: HybridActionKind,
     userQuestion?: string,
   ) => {
+    if (useAppStore.getState().isRunningAI) return;
+    const accountAtStart = useAppStore.getState().vaultAccountKey;
+    const stillCurrent = () => useAppStore.getState().vaultAccountKey === accountAtStart;
     const isCrossNote = action === 'cross-note-synthesis';
     if (!isCrossNote && !activeNote) return;
     if (isCrossNote && notes.length === 0) return;
@@ -212,6 +161,8 @@ export function App() {
 
     setRunningAI(true, 'Initializing Firebase AI Logic…');
     try {
+      const { executeHybridAI } = await import('./services/hybridAI');
+      if (!stillCurrent()) return;
       const result = await executeHybridAI({
         action,
         noteTitle: targetTitle,
@@ -222,11 +173,13 @@ export function App() {
         simulateNoNano,
         shieldBeforeCloud,
         onDeviceCharLimit: remoteConfig.onDeviceCharLimit,
-        onProgress: (step) => setRunningAI(true, step),
+        onProgress: (step) => { if (stillCurrent()) setRunningAI(true, step); },
       });
+      if (!stillCurrent()) return;
       await recordRun(action, targetId, targetTitle, result);
       setRunningAI(false, null);
     } catch (err) {
+      if (!stillCurrent()) return;
       setAIError(
         err instanceof Error ? err.message : 'Hybrid inference failed.',
       );
@@ -234,22 +187,27 @@ export function App() {
   };
 
   const handleImageExtract = async (file: File) => {
-    if (!activeNote) return;
+    if (!activeNote || useAppStore.getState().isRunningAI) return;
+    const accountAtStart = useAppStore.getState().vaultAccountKey;
+    const stillCurrent = () => useAppStore.getState().vaultAccountKey === accountAtStart;
     setRunningAI(true, `Uploading ${file.name} for Cloud Gemini extraction…`);
     try {
       const imagePart = await fileToInlineDataPart(file);
+      const { executeHybridAI } = await import('./services/hybridAI');
+      if (!stillCurrent()) return;
       const result = await executeHybridAI({
         action: 'multimodal-extract',
         noteTitle: activeNote.title,
         noteContent: activeNote.content,
-        routingMode: 'ONLY_IN_CLOUD',
+        routingMode,
         cloudModelName: remoteConfig.cloudFallbackModel,
-        simulateNoNano: false,
+        simulateNoNano,
         shieldBeforeCloud: false,
         onDeviceCharLimit: remoteConfig.onDeviceCharLimit,
         imagePart,
-        onProgress: (step) => setRunningAI(true, step),
+        onProgress: (step) => { if (stillCurrent()) setRunningAI(true, step); },
       });
+      if (!stillCurrent()) return;
       await recordRun(
         'multimodal-extract',
         activeNote.id,
@@ -258,6 +216,7 @@ export function App() {
       );
       setRunningAI(false, null);
     } catch (err) {
+      if (!stillCurrent()) return;
       setAIError(
         err instanceof Error ? err.message : 'Image extraction failed.',
       );
@@ -267,20 +226,26 @@ export function App() {
   return (
     <div className={styles.shell}>
       <TopBar />
+      {storageError && <div className={styles.notice} role="alert">{storageError}</div>}
+      {syncError && <div className={styles.notice} role="alert">{syncError}</div>}
       <main className={styles.workspace}>
-        <Sidebar notes={notes} />
-        <NoteEditor
-          note={activeNote}
-          allNotes={notes}
-          onImageExtract={(file) => void handleImageExtract(file)}
-        />
-        <HybridInspector
-          note={activeNote}
-          notesCount={notes.length}
-          onRunAction={handleRunAction}
-        />
+        {vaultReady ? <>
+          <Sidebar notes={notes} />
+          <NoteEditor
+            note={activeNote}
+            allNotes={notes}
+            onImageExtract={(file) => void handleImageExtract(file)}
+          />
+          <HybridInspector
+            note={activeNote}
+            notesCount={notes.length}
+            onRunAction={handleRunAction}
+          />
+        </> : <div className={styles.loading} role="status">Loading saved notes…</div>}
       </main>
-      <SettingsModal onReinitializeFirebase={initFirebaseState} />
+      {settingsOpen && <Suspense fallback={null}>
+        <SettingsModal onReinitializeFirebase={reinitializeFirebase} />
+      </Suspense>}
     </div>
   );
 }
